@@ -1,6 +1,82 @@
  
  
 _G.__LOLCAT_FORCE_MODE = "Hybrid"
+local _planterIds, _planterIdsAt = nil, 0
+
+_G.__LOLCAT_CAP = {
+    touch = function(hrp, part)
+        firetouchinterest(hrp, part, 0)
+        firetouchinterest(hrp, part, 1)
+    end,
+    prompt = function(prompt)
+        fireproximityprompt(prompt)
+    end,
+    click = function(detector)
+        fireclickdetector(detector)
+    end,
+    send = function(remote, arg)
+        if arg ~= nil then return remote:FireServer(arg) end
+        return remote:FireServer()
+    end,
+    invoke = function(remote, arg)
+        return remote:InvokeServer(arg)
+    end,
+    sendConfirm = function(remote, arg)
+        if remote.ClassName == "RemoteFunction" then return remote:InvokeServer(arg, true) end
+        return remote:FireServer(arg, true)
+    end,
+    planterIds = function(force)
+        if type(getgc) ~= "function" or type(readtbl) ~= "function" then return {} end
+        local now = os.clock()
+        if not force and _planterIds and now - _planterIdsAt < 90 then return _planterIds end
+        if force and _planterIdsAt > 0 and now - _planterIdsAt < 20 then return _planterIds or {} end
+        local out = {}
+        pcall(function()
+            local scanned = 0
+            for _, entry in ipairs(getgc("ActorID")) do
+                scanned = scanned + 1
+                 
+                 
+                 
+                if scanned % 24 == 0 then task.wait() end
+                if entry.type == "number" and (tonumber(entry.value) or -1) > 0 then
+                    local info = { id = tonumber(entry.value) }
+                    local found = 0
+                    for offset = -640, 640, 32 do
+                        local okR, rows = pcall(readtbl, entry.tbl + offset, 1)
+                        if okR and type(rows) == "table" and type(rows[1]) == "table" then
+                            local item = rows[1]
+                            local key = item.key ~= nil and tostring(item.key) or nil
+                            if key == "Type" then
+                                info.type = tostring(item.value)
+                                found = found + 1
+                            elseif key == "GrowthPercent" then
+                                info.growth = tonumber(item.value)
+                                found = found + 1
+                            elseif key == "IsMine" then
+                                info.mine = item.value == true
+                                found = found + 1
+                            elseif key == "Gui" then
+                                info.gui = item.value ~= nil
+                                found = found + 1
+                            elseif key == "Owner" then
+                                info.owner = tostring(item.value)
+                                found = found + 1
+                            end
+                             
+                            if found >= 5 then break end
+                        end
+                    end
+                     
+                     
+                    if info.gui then out[#out + 1] = info end
+                end
+            end
+        end)
+        _planterIds, _planterIdsAt = out, now
+        return out
+    end,
+}
 local INSTANCE = {}
 _G.__lolcatBSS = INSTANCE
 local SHUTDOWN_HOOK
@@ -449,8 +525,12 @@ function Row:Set(value)
     elseif kind == "Slider" then
         self.Value = clamp(tonumber(value) or self.Value or self.Min, self.Min, self.Max)
     elseif kind == "Dropdown" then
-        local pick = type(value) == "table" and value[1] or value
-        if pick ~= nil then self.Selected = tostring(pick) end
+        if self.Multi and type(value) == "table" then
+            self.Selected = table.concat(value, ", ")
+        else
+            local pick = type(value) == "table" and value[1] or value
+            if pick ~= nil then self.Selected = tostring(pick) end
+        end
     elseif kind == "InputLabel" then
         self.Text = tostring(value or "")
     end
@@ -458,7 +538,19 @@ function Row:Set(value)
     local payload
     if kind == "Toggle" then payload = self.State
     elseif kind == "Slider" then payload = self.Value
-    elseif kind == "Dropdown" then payload = self.Selected
+    elseif kind == "Dropdown" then
+        if self.Multi then
+            local list = {}
+            for part in string.gmatch(tostring(self.Selected or ""), "([^,]+)") do
+                local name = part:gsub("^%s+", ""):gsub("%s+$", "")
+                if name ~= "" then list[#list + 1] = name end
+            end
+            payload = list
+        else
+             
+             
+            payload = { self.Selected }
+        end
     elseif kind == "InputLabel" then payload = self.Text
     end
 
@@ -469,7 +561,10 @@ end
 function Row:Get()
     if self.Type == "Toggle" then return self.State end
     if self.Type == "Slider" then return self.Value end
-    if self.Type == "Dropdown" then return { self.Selected } end
+    if self.Type == "Dropdown" then
+        if self.Multi then return multiList(self.Selected) end
+        return { self.Selected }
+    end
     if self.Type == "InputLabel" then return self.Text end
     return self.Value
 end
@@ -486,6 +581,35 @@ function Row:Change(info) info = info or {}; if info.Name then self.Title = info
 local function newRow(kind, fields)
     fields.Type = kind
     return setmetatable(fields, Row)
+end
+
+ 
+ 
+local function multiList(text)
+    local list = {}
+    for part in string.gmatch(tostring(text or ""), "([^,]+)") do
+        local name = part:gsub("^%s+", ""):gsub("%s+$", "")
+        if name ~= "" then list[#list + 1] = name end
+    end
+    return list
+end
+
+local function optionOn(row, option)
+    if not row.Multi then return option == row.Selected end
+    for _, name in ipairs(multiList(row.Selected)) do
+        if name == option then return true end
+    end
+    return false
+end
+
+local function toggleOption(row, option)
+    local out, had = {}, false
+    for _, name in ipairs(multiList(row.Selected)) do
+        if name == option then had = true else out[#out + 1] = name end
+    end
+    if not had then out[#out + 1] = option end
+    row.Selected = table.concat(out, ", ")
+    return out
 end
 
  
@@ -540,12 +664,16 @@ function Groupbox:AddDropdown(info)
     info = info or {}
     local options = {}
     for i, option in ipairs(info.Options or {}) do options[i] = tostring(option) end
-    local pick = info.Selected or info.Default
-    if type(pick) == "table" then pick = pick[1] end
+    local rawPick = info.Selected or info.Default
+    local pick = type(rawPick) == "table" and rawPick[1] or rawPick
+    local multi = info.Multi == true or info.MaxSelected ~= nil
+    local selected = tostring(pick or options[1] or "")
+    if multi and type(rawPick) == "table" then selected = table.concat(rawPick, ", ") end
     return pushRow(self, newRow("Dropdown", {
         Title = tostring(info.Name or info.Title or "Dropdown"),
         Options = options,
-        Selected = tostring(pick or options[1] or ""),
+        Selected = selected,
+        Multi = multi,
         Callback = info.OnSelecting or info.OnChanged or info.Callback,
         Description = info.Description,
     }))
@@ -629,6 +757,12 @@ function KittyGui:CreateWindow(info)
         SearchFocus = false,
         Alive = true,
         Reduced = false,
+        Pinned = false,
+        Resizable = false,
+        Resizing = nil,
+        Footer = nil,
+        NoIcon = false,
+        SingleColumn = false,
     }, WindowClass)
 
     local accentColor = info.theme and (info.theme.accent or info.accentA)
@@ -710,16 +844,40 @@ function WindowClass:SetTheme(name)
     return true
 end
 
+ 
+ 
+function WindowClass:SetPinned(on)
+    self.Pinned = on == true
+    touchBusy(0.35)
+    return self
+end
+
+function WindowClass:SetResizable(on)
+    self.Resizable = on == true
+    touchBusy(0.35)
+    return self
+end
+
+ 
+ 
+function WindowClass:SetFooter(buttons)
+    self.Footer = buttons
+    touchBusy(0.35)
+    return self
+end
+
 function WindowClass:NeedsDraw()
     if not self.Alive then return true end
 
     local target = self.Visible and 1 or 0
     if math.abs(self.Anim - target) > 0.002 then return true end
 
-    if not self.Visible then return self.NeedsClear == true or self.Minimized == true end
+    if not self.Visible then
+        return self.NeedsClear == true or (self.Minimized == true and not self.NoIcon)
+    end
 
     if os.clock() < busyUntil then return true end
-    if Pointer.Click or Pointer.Down or self.Drag then return true end
+    if Pointer.Click or Pointer.Down or self.Drag or self.Resizing then return true end
     if self.Dirty or self.Dropdown or self.Dialog then return true end
 
      
@@ -1217,7 +1375,7 @@ function WindowClass:Render(dt, vp)
          
          
          
-        if self.Minimized == true then
+        if self.Minimized == true and not self.NoIcon then
             local size = 38
             local ix = clamp(self.X, 6, max(6, vp.X - size - 6))
             local iy = clamp(self.Y, 6, max(6, vp.Y - size - 6))
@@ -1262,6 +1420,29 @@ function WindowClass:Render(dt, vp)
     local x, y = self.X, self.Y + slide
     local w, h = self.W, self.H
 
+     
+     
+     
+    if self.Resizable then
+        local grip = 22
+        local gx, gy = x + w - grip, y + h - grip
+        if Pointer.Click and inside(gx - 6, gy - 6, grip + 6, grip + 6)
+            and not Pointer.Blocked and not self.Dialog then
+            self.Resizing = { dx = w - Pointer.X, dy = h - Pointer.Y }
+            claimClick()
+        end
+        if Pointer.Down and self.Resizing then
+            self.W = clamp(Pointer.X + self.Resizing.dx, 320, maxW)
+            self.H = clamp(Pointer.Y + self.Resizing.dy, 240, maxH)
+            self.X = clamp(self.X, 6, max(6, vp.X - self.W - 6))
+            self.Y = clamp(self.Y, 6, max(6, vp.Y - self.H - 6))
+            w, h = self.W, self.H
+            x, y = self.X, self.Y + slide
+            self.Dirty = true
+        end
+        if not Pointer.Down then self.Resizing = nil end
+    end
+
     self.WasOver = Pointer.X >= x - 6 and Pointer.X <= x + w + 6 and Pointer.Y >= y - 6 and Pointer.Y <= y + h + 6
 
     dragging = self.Drag ~= nil
@@ -1297,7 +1478,7 @@ function WindowClass:Render(dt, vp)
     end
 
      
-    if Pointer.Click and inside(x, y, w, TOPBAR) and not closeHover then
+    if Pointer.Click and inside(x, y, w, TOPBAR) and not closeHover and not self.Pinned then
         self.Drag = { dx = Pointer.X - x, dy = Pointer.Y - y }
         claimClick()
     end
@@ -1324,20 +1505,21 @@ function WindowClass:Render(dt, vp)
         return
     end
 
-    drawTabs(self, { x = x, y = y, w = w, h = h }, a)
+    local footerH = self.Footer and 36 or 0
+    drawTabs(self, { x = x, y = y, w = w, h = h - footerH }, a)
 
      
     local colX0 = x + SIDEBAR + PAD
     local colY0 = y + TOPBAR + PAD
     local contentW = w - SIDEBAR - PAD * 2
-    local contentH = h - TOPBAR - PAD * 2
-    local colW = (contentW - GAP) / 2
+    local contentH = (h - footerH) - TOPBAR - PAD * 2
+    local colW = self.SingleColumn and contentW or (contentW - GAP) / 2
 
     local tab = self.ActiveTab
     if not tab then return end
 
     local left, right = sideOf(tab, 0)
-    balance(left, right, colW)
+    if not self.SingleColumn then balance(left, right, colW) end
     local rowH = pickRowHeight(left, right, colW, contentH)
 
      
@@ -1400,7 +1582,37 @@ function WindowClass:Render(dt, vp)
     end
 
     drawColumn(left, colX0)
-    drawColumn(right, colX0 + colW + GAP)
+    if not self.SingleColumn then drawColumn(right, colX0 + colW + GAP) end
+
+     
+     
+    if self.Footer then
+        local fy = y + h - 36
+        rect(x + 1, fy, w - 2, 36, C.panel, a * 0.98, 0, 33)
+        line(x + 1, fy, x + w - 1, fy, C.hair, a * 0.9, 34, 1)
+        local bx = x + PAD
+        for i = 1, #self.Footer do
+            local button = self.Footer[i]
+            local on = button.State and button.State() == true
+            local hover = inside(bx, fy + 6, 96, 24) and not Pointer.Blocked
+            rect(bx, fy + 6, 96, 24, on and mix(C.card, accent, 0.55) or (hover and C.cardHi or C.card), a * 0.95, 5, 35)
+            text(bx + 48, fy + 13, fit(button.Label or "Button", 84, 11, true), 11,
+                on and C.text or C.dim, a, true, 36, true)
+            if hover and clickFree() and Pointer.Click then
+                claimClick()
+                touchBusy(0.4)
+                if button.OnClick then pcall(button.OnClick) end
+            end
+            bx = bx + 104
+        end
+    end
+
+    if self.Resizable then
+        local gx, gy = x + w - 20, y + h - 20
+        for i = 0, 2 do
+            line(gx + 4 + i * 4, y + h - 4, x + w - 4, gy + 4 + i * 4, C.faint, a * 0.75, 36, 1)
+        end
+    end
 
      
     if self.Dropdown then
@@ -1428,18 +1640,25 @@ function WindowClass:Render(dt, vp)
                 local oy = py + 4 + (i - 1) * lineH
                 local hover = inside(px + 4, oy, panelW - 8, lineH)
                 if hover then rect(px + 4, oy, panelW - 8, lineH, C.card, a * 0.95, 4, 66) end
-                if option == row.Selected then
+                local on = optionOn(row, option)
+                if on then
                     rect(px + 4, oy, 2, lineH, accent, a, 1, 67)
                 end
                 text(px + 12, oy + 4, fit(option, panelW - 24, 11, false), 11,
-                    option == row.Selected and C.text or C.dim, a * 0.95, false, 67)
+                    on and C.text or C.dim, a * 0.95, false, 67)
 
                 if hover and Pointer.Click then
-                    row.Selected = option
-                    self.Dropdown = nil
                     claimClick()
-                    if row.Callback then pcall(row.Callback, option) end
-                    break
+                    if row.Multi then
+                         
+                         
+                        local list = toggleOption(row, option)
+                        if row.Callback then pcall(row.Callback, list) end
+                    else
+                        self.Dropdown = nil
+                        row:Set(option)
+                        break
+                    end
                 end
             end
         end
@@ -1650,13 +1869,14 @@ function Section:Slider(label, value, step, lo, hi, suffix, callback, tip)
     })
 end
 
-function Section:Dropdown(label, selected, choices, _multi, callback, tip)
-    local default = type(selected) == "table" and selected[1] or selected
-
+function Section:Dropdown(label, selected, choices, multi, callback, tip)
     return self.Group:AddDropdown({
         Name = tostring(label),
         Options = choices,
-        Selected = default,
+         
+         
+        Selected = selected,
+        Multi = multi == true,
         OnSelecting = callback,
         Description = tostring(tip or ""),
     })
@@ -1666,15 +1886,17 @@ function Section:Button(label, callback)
     return self.Group:AddButton({ Name = tostring(label), OnClick = callback })
 end
 
-function Section:Label(fn)
-    local row = self.Group:AddTextLabel({ Title = "" })
-
+local function addLive(row, fn)
     liveRows[#liveRows + 1] = { row = row, fn = fn }
 
     local ok, value = pcall(fn)
     if ok then row.Title = short(value, 60) end
 
     return row
+end
+
+function Section:Label(fn)
+    return addLive(self.Group:AddTextLabel({ Title = "" }), fn)
 end
 
 function Section:Info(text)
@@ -1762,7 +1984,9 @@ function window:AddSettingsTab(icon)
             Name = "Theme",
             Options = THEME_LIST,
             Selected = app.ThemeName or "Purple",
-            OnSelecting = function(value) app:SetTheme(value) end,
+            OnSelecting = function(value)
+                app:SetTheme(type(value) == "table" and value[1] or value)
+            end,
         })
 
         group:AddButton({
@@ -1774,6 +1998,50 @@ function window:AddSettingsTab(icon)
             Name = "Hide menu (F1 to reopen)",
             OnClick = function() app:Minimize() end,
         })
+
+         
+         
+         
+        group:AddToggle({
+            Name = "Auto-save config",
+            State = window.__cfgAutoSave ~= false,
+            OnChanged = function(on) window:SetAutoSave(on) end,
+        })
+
+        group:AddToggle({
+            Name = "Auto-load config",
+            State = window.__cfgAutoLoad ~= false,
+            OnChanged = function(on) window:SetAutoLoad(on) end,
+        })
+
+        local cfgRow = group:AddDropdown({
+            Name = "Config file",
+            Options = window:ListConfigs(),
+            Selected = window.__cfgName,
+            OnSelecting = function(value)
+                local name = type(value) == "table" and value[1] or value
+                if name and name ~= "" and name ~= "Off" then window:SetConfigName(name) end
+            end,
+        })
+
+        group:AddButton({
+            Name = "Save config now",
+            OnClick = function() window:SaveConfig(window.__cfgName) end,
+        })
+
+        group:AddButton({
+            Name = "Load config now",
+            OnClick = function() window:LoadConfig(window.__cfgName) end,
+        })
+
+        group:AddButton({
+            Name = "Refresh config list",
+            OnClick = function()
+                cfgRow.Options = window:ListConfigs()
+                if app then app.Dirty = true end
+            end,
+        })
+
     end
 
     return proxyTab(app.SettingsTab)
@@ -1972,6 +2240,136 @@ task.spawn(function()
     end
 end)
 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+window.__cfgName = "lolcatbss"
+window.__cfgAutoSave = true
+window.__cfgAutoLoad = true
+
+local AUTO_FILE = CONFIG_FOLDER .. "/_autoconfig.txt"
+
+local function persistAuto()
+    pcall(function()
+        if type(writefile) ~= "function" then return end
+        ensureFolder()
+        writefile(AUTO_FILE, string.format("%s|%d|%d",
+            tostring(window.__cfgName or "lolcatbss"),
+            window.__cfgAutoSave and 1 or 0,
+            window.__cfgAutoLoad and 1 or 0))
+    end)
+end
+
+pcall(function()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+    if not isfile(AUTO_FILE) then return end
+    local raw = tostring(readfile(AUTO_FILE) or "")
+    local name, saveFlag, loadFlag = raw:match("([^|%c]+)|(%d)|(%d)")
+    if name and name ~= "" then window.__cfgName = name end
+    if saveFlag then window.__cfgAutoSave = saveFlag == "1" end
+    if loadFlag then window.__cfgAutoLoad = loadFlag == "1" end
+end)
+
+function window:SetAutoSave(on)
+    self.__cfgAutoSave = on == true
+    persistAuto()
+end
+
+function window:SetAutoLoad(on)
+    self.__cfgAutoLoad = on == true
+    persistAuto()
+end
+
+function window:SetConfigName(name)
+    name = tostring(name or "")
+    if name ~= "" then self.__cfgName = name end
+    persistAuto()
+end
+
+function window:GetConfigName()
+    return tostring(self.__cfgName or "lolcatbss")
+end
+
+function window:GetAutoSave()
+    return self.__cfgAutoSave == true
+end
+
+function window:GetAutoLoad()
+    return self.__cfgAutoLoad == true
+end
+
+function window:ListConfigs()
+    local out = {}
+    pcall(function()
+        if type(listfiles) ~= "function" then return end
+        for _, path in ipairs(listfiles(CONFIG_FOLDER)) do
+            local name = tostring(path):gsub("\\", "/"):match("([^/]+)%.json$")
+            if name and string.sub(name, 1, 1) ~= "_" then out[#out + 1] = name end
+        end
+    end)
+    if #out == 0 then out[1] = "lolcatbss" end
+    table.sort(out)
+    return out
+end
+
+function window:RefreshConfigs()
+    if not app then return end
+    local names = self:ListConfigs()
+    local choices = { "Off" }
+    for _, name in ipairs(names) do choices[#choices + 1] = name end
+    for _, tab in ipairs(app.Tabs) do
+        for _, group in ipairs(tab.Groupboxes) do
+            for _, row in ipairs(group.Elements) do
+                if row.Type == "Dropdown" then
+                    if row.Title == "Config" then
+                        row.Options = names
+                    elseif row.Title == "Auto-load config" then
+                        row.Options = choices
+                    end
+                end
+            end
+        end
+    end
+    app.Dirty = true
+end
+
+_G.LolcatLive = addLive
+
+env.CFG_SAVE_NOW = function()
+    pcall(function() window:SaveConfig(window.__cfgName or "lolcat") end)
+end
+
+task.spawn(function()
+    while _G.__lolcatBSS == INSTANCE do
+        local w = app
+        if w then
+            if not window.__cfgLoaded then
+                window.__cfgLoaded = true
+                if window.__cfgAutoLoad then
+                    pcall(function() window:LoadConfig(window.__cfgName or "lolcatbss") end)
+                end
+            end
+            if w.ConfigSignature and window.__cfgAutoSave then
+                local ok, sig = pcall(w.ConfigSignature, w)
+                if ok and type(sig) == "string" then
+                    if window.__cfgSig == nil then
+                        window.__cfgSig = sig
+                    elseif sig ~= window.__cfgSig then
+                        window.__cfgSig = sig
+                        pcall(function() window:SaveConfig(window.__cfgName or "lolcatbss") end)
+                    end
+                end
+            end
+        end
+        task.wait(1)
+    end
+end)
+
 env.LolcatWindow = window
 env.LolcatLib = Lib
 local Engine
@@ -2016,6 +2414,17 @@ local function initEngine()
                 local cl = found.ClassName
                 if cl == "RemoteEvent" or cl == "RemoteFunction" or cl == "UnreliableRemoteEvent" then
                     ev = found
+                end
+            end
+        end
+        if not ev and name == "ToolCollect" then
+             
+             
+             
+            for _, child in ipairs(RS:GetChildren()) do
+                if child.Name == "" and child.ClassName == "RemoteEvent" then
+                    ev = child
+                    break
                 end
             end
         end
@@ -2155,6 +2564,9 @@ local function initEngine()
          
         quest_target       = "Auto",
         quest_follow       = true,
+         
+         
+        quest_givers       = {},
         qk_pollen          = true,
         qk_mobs            = true,
         qk_puff            = true,
@@ -2281,19 +2693,19 @@ local function initEngine()
     
     
     
+     
+     
+     
     local function fireEvent(name, arg)
+        if S.hybrid ~= true then return false end
+        local caps = _G.__LOLCAT_CAP
+        if type(caps) ~= "table" then return false end
         local ev = getRemote(name)
         if not ev then return false end
-        local call
-        if ev.ClassName == "RemoteFunction" then
-            call = function() return ev:InvokeServer(arg) end
-        elseif arg ~= nil then
-            call = function() return ev:FireServer(arg) end
-        else
-            call = function() return ev:FireServer() end
-        end
-        local ok = pcall(call)
-        return ok
+        local fn
+        if ev.ClassName == "RemoteFunction" then fn = caps.invoke else fn = caps.send end
+        if type(fn) ~= "function" then return false end
+        return pcall(fn, ev, arg)
     end
 
     
@@ -2333,16 +2745,12 @@ local function initEngine()
      
      
      
+     
+     
+     
     Engine.anyFeatureOn = function()
         if S.hard_off then return false end
         return S.farm_on == true
-            or S.misc_any == true
-            or S.nectar_farm == true
-            or S.kill_beetle == true or S.kill_bear == true
-            or S.kill_vicious == true or S.kill_mondo == true or S.kill_crab == true
-            or S.auto_polar_quests == true or S.polar_only == true
-            or S.quests_auto == true
-            or S.quest_mode == "Quests only"
     end
 
      
@@ -2650,14 +3058,19 @@ local function initEngine()
      
      
      
-    local function restoreFacing()
-        if S.face_balloons or S.face_bubbles or S.face_center or S.face_flame then return end
+    local function restoreFacing(force)
+         
+         
+         
+        if not force and (S.face_balloons or S.face_bubbles or S.face_center or S.face_flame) then return end
         local hum = getHum()
          
          
          
+         
+        local wasLocked = S.face.spinOff or S.face.autoOff or S.face.spinTried
         if S.face.spinOff then Engine.spinAutoRotate(true) end
-        if hum then pcall(function() hum.AutoRotate = true end) end
+        if hum and wasLocked then pcall(function() hum.AutoRotate = true end) end
         S.face.spinOff = false
         S.face.spinTried = false
         S.face.spinAt = 0
@@ -2954,26 +3367,16 @@ local function initEngine()
      
      
     Nav.legRoutes = {
-        ["Pepper Patch"] = {
-            Vector3.new(-113.5, 4.9, 271.0),
-            Vector3.new(-211.1, 5.7, 324.3),
-            Vector3.new(-211.5, 17.0, 352.3),
-            Vector3.new(-306.2, 17.1, 348.4),
-            Vector3.new(-310.1, 32.7, 346.8),
-            Vector3.new(-327.4, 33.6, 355.3),
-            Vector3.new(-332.9, 50.0, 359.9),
-            Vector3.new(-416.5, 50.0, 417.0),
-            Vector3.new(-427.6, 59.5, 422.5),
-            Vector3.new(-427.5, 71.5, 436.2),
-            Vector3.new(-374.5, 71.5, 454.8),
-            Vector3.new(-361.8, 81.4, 455.4),
-            Vector3.new(-362.3, 81.4, 466.4),
-            Vector3.new(-362.6, 97.9, 471.9),
-            Vector3.new(-397.4, 97.5, 507.0),
-            Vector3.new(-406.9, 110.9, 524.2),
-            Vector3.new(-438.0, 110.9, 523.9),
-            Vector3.new(-457.7, 123.2, 524.3),
-        },
+         
+         
+         
+        ["Pepper Patch"] = (function()
+            local out = {}
+            for index, point in ipairs(Nav.routes["Pepper Patch"]) do
+                out[index] = Vector3.new(point[1], point[2], point[3])
+            end
+            return out
+        end)(),
         ["Tunnel Bear"] = {
             Vector3.new(-113.9, 4.9, 271.6),
             Vector3.new(-112.4, 4.0, 222.4),
@@ -6915,7 +7318,7 @@ end)()
         end
          
          
-        if S.travel_mode ~= "Tween" then return end
+        if Nav.travelNow() ~= "Tween" then return end
         noclipCharacter()
     end
 
@@ -7298,6 +7701,23 @@ end)()
 
         glideYaw = nil
         local current = getHRP()
+         
+         
+         
+         
+         
+        if not keepGoing and current and Nav.groundAt then
+            local gy = nil
+            pcall(function() gy = Nav.groundAt(targetPos.X, targetPos.Z, targetPos.Y + 12) end)
+            if gy and current.Position.Y > gy + 2.5 then
+                pcall(function()
+                    current.CFrame = CFrame.new(targetPos.X, gy + 3, targetPos.Z)
+                        * (current.CFrame - current.CFrame.Position)
+                    current.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                    current.Velocity = Vector3.new(0, 0, 0)
+                end)
+            end
+        end
         if not keepGoing then
             if current then
                 pcall(function()
@@ -7329,6 +7749,15 @@ end)()
     Nav.tweenTravel = function(targetPos, speed, thr, label)
         if not targetPos then return false end
         if not isOn() then return false end
+         
+         
+         
+        pcall(function()
+            local gy = Nav.groundAt and Nav.groundAt(targetPos.X, targetPos.Z, targetPos.Y + 24)
+            if gy and targetPos.Y > gy + 8 then
+                targetPos = Vector3.new(targetPos.X, gy + 2.5, targetPos.Z)
+            end
+        end)
         local ok = false
         local pinned = false
         pcall(function() Nav.traceTarget(targetPos) end)
@@ -7630,6 +8059,10 @@ end)()
      
     Nav.pineReturn = {
         Vector3.new(-291.8, 68.0, -134.1),
+         
+         
+         
+        Vector3.new(-243.0, 66.0, -128.0),
         Vector3.new(-238.6, 68.0, -71.2),
         Vector3.new(-226.8, 34.3, 72.3),
         Vector3.new(-155.3, 4.0, 172.3),
@@ -7658,7 +8091,7 @@ end)()
             local hrp0 = getHRP()
             if hrp0 and (startPoint - hrp0.Position).Magnitude > 45 then
                 status = label .. ": pathfinding to hive"
-                if S.travel_mode == "Tween" then
+                if Nav.travelNow() == "Tween" then
                     Nav.tweenTravel(startPoint, S.glide_speed, 4, label)
                 else
                     Nav.nodeTravel(startPoint, label, 4)
@@ -7712,14 +8145,44 @@ end)()
                         end
                     end)
                 end
-                if S.travel_mode == "Tween" then
+                local reached = true
+                if Nav.travelNow() == "Tween" then
                     Nav.tweenTravel(point, S.glide_speed, arrive, label)
                 else
-                    Nav.walk(point, {
+                    reached = Nav.walk(point, {
                         arrive = arrive,
                         timeout = math.max(6, math.min(45, gap / 4 + 6)),
                         label = label,
                     })
+                end
+                 
+                 
+                 
+                 
+                if not reached and isOn() then
+                    local nowHere = getHRP()
+                    if nowHere then
+                        local mid = (nowHere.Position + point) * 0.5
+                        local dx, dz = point.X - nowHere.Position.X, point.Z - nowHere.Position.Z
+                        local len = math.max(math.sqrt(dx * dx + dz * dz), 0.001)
+                        local px, pz = -dz / len, dx / len
+                        for _, side in ipairs({ 1, -1 }) do
+                            local via = Vector3.new(mid.X + px * 20 * side, mid.Y, mid.Z + pz * 20 * side)
+                            status = label .. " detour"
+                            Nav.walk(via, {
+                                arrive = 5,
+                                timeout = 8,
+                                label = label .. " detour",
+                            })
+                            local okLeg = Nav.walk(point, {
+                                arrive = arrive,
+                                timeout = math.max(6, math.min(45, gap / 4 + 6)),
+                                label = label,
+                            })
+                            if okLeg then break end
+                            if not isOn() then break end
+                        end
+                    end
                 end
                 if jumper then pcall(task.cancel, jumper) end
             end
@@ -7727,24 +8190,40 @@ end)()
         return true
     end
 
+     
+     
+     
+     
+     
+     
+     
+     
+    Nav.cap = function(name)
+        if S.hybrid ~= true then return nil end
+        local caps = _G.__LOLCAT_CAP
+        if type(caps) ~= "table" then return nil end
+        local fn = caps[name]
+        if type(fn) == "function" then return fn end
+        return nil
+    end
+
     Nav.firePromptOn = function(obj)
-        if not obj or type(fireproximityprompt) ~= "function" then return false end
+        local fire = Nav.cap("prompt")
+        if not obj or not fire then return false end
         local ok, desc = pcall(function() return obj:GetDescendants() end)
         if not ok or not desc then return false end
         for _, o in ipairs(desc) do
             if o.ClassName == "ProximityPrompt" then
                 local enabled = try(function() return o.Enabled end)
-                if enabled ~= false then
-                    local fired = pcall(function() fireproximityprompt(o) end)
-                    if fired then return true end
-                end
+                if enabled ~= false and pcall(fire, o) then return true end
             end
         end
         return false
     end
 
     Nav.firePromptNear = function(pos, radius)
-        if not pos or type(fireproximityprompt) ~= "function" then return false end
+        local fire = Nav.cap("prompt")
+        if not pos or not fire then return false end
         local ok, list = pcall(function() return Workspace:GetDescendants() end)
         if not ok or not list then return false end
         local best, bestD = nil, radius or 18
@@ -7759,25 +8238,76 @@ end)()
             end
         end
         if best then
-            pcall(function() fireproximityprompt(best) end)
+            pcall(fire, best)
             return true
         end
         return false
     end
 
+     
+     
+     
+     
     Nav.touchToken = function(tok)
-        if not tok or type(firetouchinterest) ~= "function" then return false end
+        if not tok then return false end
         local part = tok
         if not getPartPos(part) then
             part = try(function() return tok:FindFirstChildWhichIsA("BasePart", true) end)
         end
+        local target = getPartPos(part)
         local hrp = getHRP()
-        if not hrp or not part or not getPartPos(part) then return false end
-        local ok = pcall(function()
-            firetouchinterest(hrp, part, 0)
-            firetouchinterest(hrp, part, 1)
-        end)
-        return ok
+        if not hrp or not target then return false end
+        local touch = Nav.cap("touch")
+        if touch then return pcall(touch, hrp, part) end
+         
+         
+         
+        local dx, dz = target.X - hrp.Position.X, target.Z - hrp.Position.Z
+        if math.sqrt(dx * dx + dz * dz) > 4 then return false end
+        local now = tick()
+        if now - (Nav._touchNudgeAt or 0) < 0.45 then return false end
+        Nav._touchNudgeAt = now
+        Nav.walk(Vector3.new(target.X, target.Y, target.Z), { arrive = 1.5, timeout = 1.2 })
+        return true
+    end
+
+     
+     
+     
+     
+     
+     
+    Nav._sweepAt = 0
+    Nav.sweepTokens = function(radius, force)
+        local touch = Nav.cap("touch")
+        if not touch then return 0 end
+        local now = tick()
+        if not force and now - (Nav._sweepAt or 0) < 0.08 then return 0 end
+        Nav._sweepAt = now
+        local folder = Workspace:FindFirstChild("Collectibles")
+        local hrp = getHRP()
+        if not folder or not hrp then return 0 end
+        local okKids, kids = pcall(function() return folder:GetChildren() end)
+        if not okKids or type(kids) ~= "table" then return 0 end
+        local r = tonumber(radius) or 55
+        local r2 = r * r
+        local hx, hy, hz = hrp.Position.X, hrp.Position.Y, hrp.Position.Z
+        local got = 0
+        for i = 1, #kids do
+            local tok = kids[i]
+            local okp, p = pcall(function() return tok.Position end)
+            if not okp or not p then
+                local okc, part = pcall(function() return tok:FindFirstChildWhichIsA("BasePart", true) end)
+                if okc and part then tok = part; p = part.Position end
+            end
+            if p then
+                local dx, dy, dz = p.X - hx, p.Y - hy, p.Z - hz
+                if dx * dx + dy * dy + dz * dz <= r2 then
+                    if pcall(touch, hrp, tok) then got = got + 1 end
+                end
+            end
+        end
+        return got
     end
 
     Nav.hiveKeyAt = function(pos)
@@ -8541,7 +9071,7 @@ end)()
 
     Nav.respawnAtHive = function()
         Nav.release()
-        restoreFacing()
+        restoreFacing(true)
         status = "Walk: waiting for Roblox focus"
         while S.farm_on and FeaturesActive and not rbxActive() do
             task.wait(0.2)
@@ -8695,9 +9225,14 @@ end)()
             end
             local hrp = getHRP()
             if not hrp then break end
-            local dx, dz = targetPos.X - hrp.Position.X, targetPos.Z - hrp.Position.Z
+             
+             
+             
+            local hp = hrp.Position
+            if not hp then break end
+            local dx, dz = targetPos.X - hp.X, targetPos.Z - hp.Z
             local hd = math.sqrt(dx * dx + dz * dz)
-            if hd <= 3.5 and math.abs(hrp.Position.Y - targetPos.Y) <= 10 then
+            if hd <= 3.5 and math.abs(hp.Y - targetPos.Y) <= 10 then
                 Nav.release()
                 Nav.onFoot = false
                 walkingWithKeys = false
@@ -8710,7 +9245,7 @@ end)()
                 status = "Ray path: no progress"
                 break
             end
-            local path = Nav.planRayPath(hrp.Position, targetPos)
+            local path = Nav.planRayPath(hp, targetPos)
             local ok = false
             if path and #path > 0 then
                 status = "Ray path: " .. tostring(#path) .. " pts"
@@ -8736,8 +9271,11 @@ end)()
         walkingWithKeys = false
         local hrp = getHRP()
         if hrp then
-            local dx, dz = targetPos.X - hrp.Position.X, targetPos.Z - hrp.Position.Z
-            if math.sqrt(dx * dx + dz * dz) <= 6 then return true end
+            local hp = hrp.Position
+            if hp then
+                local dx, dz = targetPos.X - hp.X, targetPos.Z - hp.Z
+                if math.sqrt(dx * dx + dz * dz) <= 6 then return true end
+            end
         end
         return false
     end
@@ -8815,10 +9353,21 @@ end)()
      
      
      
+     
+    Nav.forceTravel = nil
+    Nav.travelNow = function()
+        if Nav.forceTravel == "Tween" then return "Tween" end
+        if S.travel_mode == "Tween" then return "Tween" end
+        return "Pathfinding"
+    end
+
+     
+     
+     
     Nav.go = function(targetPos, speed, thr, label)
         if not targetPos then return false end
         if not isOn() then return false end
-        if S.travel_mode == "Tween" then
+        if Nav.travelNow() == "Tween" then
             return Nav.tweenTravel(targetPos, speed, thr, label or "Travel")
         end
         return Nav.nodeTravel(targetPos, label or "Travel", thr or 5)
@@ -9496,6 +10045,14 @@ end)()
          
          
         if S.dig.uiOpen or not rbxActive() then return end
+        if not S.farm_on then return end
+
+         
+         
+        local hrpNow = getHRP()
+        local fieldNow = currentField
+        if not hrpNow or not hrpNow.Position or not fieldNow then return end
+        if not inField(hrpNow.Position, fieldNow, 6) then return end
 
         local char = lp and lp.Character
         if not char then return end
@@ -9664,6 +10221,8 @@ end)()
         harvestCooldown = {},
         placed = {},
         planterGrace = 60,
+        usedIds = {},
+        nextPass = 0,
         owned = nil,
     }
 
@@ -9911,26 +10470,22 @@ end)()
 
     local function fireRemote(ev, arg)
         if not ev then return false end
-        local ok
-        if ev.ClassName == "RemoteFunction" then
-            ok = pcall(function() ev:InvokeServer(arg) end)
-        elseif arg ~= nil then
-            ok = pcall(function() ev:FireServer(arg) end)
-        else
-            ok = pcall(function() ev:FireServer() end)
-        end
-        return ok
+        if S.hybrid ~= true then return false end
+        local caps = _G.__LOLCAT_CAP
+        if type(caps) ~= "table" then return false end
+        local fn
+        if ev.ClassName == "RemoteFunction" then fn = caps.invoke else fn = caps.send end
+        if type(fn) ~= "function" then return false end
+        return pcall(fn, ev, arg)
     end
 
     local function fireRemoteConfirm(ev, arg)
         if not ev then return false end
-        local ok
-        if ev.ClassName == "RemoteFunction" then
-            ok = pcall(function() ev:InvokeServer(arg, true) end)
-        else
-            ok = pcall(function() ev:FireServer(arg, true) end)
-        end
-        return ok
+        if S.hybrid ~= true then return false end
+        local caps = _G.__LOLCAT_CAP
+        local fn = type(caps) == "table" and caps.sendConfirm or nil
+        if type(fn) ~= "function" then return false end
+        return pcall(fn, ev, arg)
     end
 
      
@@ -10244,17 +10799,10 @@ end)()
     end
 
     local function touchCollectibles(field)
-        local folder = Workspace:FindFirstChild("Collectibles")
-        local hrp = getHRP()
-        if not folder or not hrp then return 0 end
-        local n = 0
-        for _, tok in ipairs(folder:GetChildren()) do
-            local tp = getPartPos(tok)
-            if tp and (tp - hrp.Position).Magnitude <= 120 and (not field or inField(tp, field, 20)) then
-                if Nav.touchToken(tok) then n = n + 1 end
-            end
-        end
-        return n
+         
+         
+         
+        return Nav.sweepTokens(70, true)
     end
 
     local function collectPlanterTokens(field, seconds)
@@ -10317,7 +10865,7 @@ end)()
         end
          
          
-        collectPlanterTokens(field, 5)
+        if isOn() then N.vacuum(2, field, nil) end
         if isOn() then N.status = "Planter tokens collected" end
         return true
     end
@@ -10373,57 +10921,98 @@ end)()
      
      
      
+     
+     
+     
+     
+     
     Nav.planterActorIds = function(force)
         local nowIds = tick()
         local cached = Nav._planterIds
-        if not force and cached and (nowIds - (Nav._planterIdsAt or 0)) < 180 then return cached end
+        local fresh = cached and (nowIds - (Nav._planterIdsAt or 0)) < 90
+        if not force and fresh then return cached end
         if Nav._planterIdsBusy then return cached or {} end
-        if type(getgc) ~= "function" or type(readtbl) ~= "function" then return cached or {} end
+        if force and nowIds - (Nav._planterIdsForceAt or 0) < 30 then return cached or {} end
+         
+         
+         
+         
+         
+        if S.dig.uiOpen then return cached or {} end
+        local caps = S.hybrid == true and _G.__LOLCAT_CAP or nil
+        local scan = type(caps) == "table" and caps.planterIds or nil
+         
+         
+         
+        if type(scan) ~= "function" then
+            Nav._planterIdsAt = nowIds
+            return cached or {}
+        end
 
         Nav._planterIdsBusy = true
         Nav._planterIdsAt = nowIds
-        local out = {}
-        pcall(function()
-            for index, entry in ipairs(getgc("ActorID")) do
+        Nav._planterIdsForceAt = nowIds
+        task.spawn(function()
+            local okScan, out = pcall(scan, force)
+            if not okScan or type(out) ~= "table" then out = {} end
+            Nav._planterIds, Nav._planterIdsAt, Nav._planterIdsBusy = out, tick(), false
+        end)
+        return cached or {}
+    end
+
+     
+     
+    N.planterIdFor = function(p, skip)
+        local ids = Nav.planterActorIds(false)
+        local base = string.gsub(tostring(p and p.name or ""), " Planter$", "")
+        local pick, fallback = nil, nil
+        for i = 1, #ids do
+            local rec = ids[i]
+            if rec and rec.id and not N.usedIds[rec.id] and not (skip and skip[rec.id]) then
                  
                  
-                if index % 8 == 0 then task.wait() end
-                if entry.type == "number" and (tonumber(entry.value) or -1) > 0 then
-                    local info = { id = tonumber(entry.value) }
-                    for offset = -640, 640, 32 do
-                        local okR, rows = pcall(readtbl, entry.tbl + offset, 1)
-                        if okR and type(rows) == "table" and type(rows[1]) == "table" then
-                            local item = rows[1]
-                            local key = item.key ~= nil and tostring(item.key) or nil
-                            if key == "Type" then
-                                info.type = tostring(item.value)
-                            elseif key == "GrowthPercent" then
-                                info.growth = tonumber(item.value)
-                            elseif key == "IsMine" then
-                                info.mine = item.value == true
-                            elseif key == "Gui" then
-                                info.gui = item.value ~= nil
-                            end
-                        end
+                if not fallback or math.random(i) == 1 then fallback = rec end
+                local kind = tostring(rec.type or "")
+                local matches = kind == "" or kind == base or kind == tostring(p and p.name or "")
+                    or (base ~= "" and string.find(string.lower(kind), string.lower(base), 1, true) ~= nil)
+                if matches and (not pick or math.random(i) == 1) then pick = rec end
+            end
+        end
+        return pick or fallback
+    end
+
+     
+     
+     
+     
+    N.vacuum = function(seconds, field, anchor)
+        local deadline = tick() + (seconds or 7)
+        while isOn() and tick() < deadline do
+            Nav.sweepTokens(60, true)
+            local target = findNearestTokenCluster(180, 14, field)
+            if not target and anchor then target = anchor end
+            local hrp = getHRP()
+            if target and hrp then
+                local dx, dz = target.X - hrp.Position.X, target.Z - hrp.Position.Z
+                if math.sqrt(dx * dx + dz * dz) > 2.5 then
+                    local gy = Nav.groundAt and Nav.groundAt(target.X, target.Z, hrp.Position.Y + 8)
+                    local goal = Vector3.new(target.X, (gy or hrp.Position.Y) + 2, target.Z)
+                    local left = deadline - tick()
+                    if left > 0.25 then
+                        Nav.walk(goal, { arrive = 2, timeout = math.min(2.0, left) })
                     end
-                    if info.mine or info.gui then out[#out + 1] = info end
+                    Nav.sweepTokens(60, true)
                 end
             end
-        end)
-        Nav._planterIds, Nav._planterIdsAt, Nav._planterIdsBusy = out, nowIds, false
-        return out
+            task.wait(0.05)
+        end
+        Nav.sweepTokens(60, true)
     end
 
     local function harvestPlanter(p)
         if not p or not p.model then return false end
          
-         
-         
         if not p.mine then
-             
-             
-             
-             
             local refreshed = nil
             for _, q in ipairs(scanPlanters(true)) do
                 if q.mine and p.pos and q.pos and (q.pos - p.pos).Magnitude < 8 then
@@ -10438,7 +11027,7 @@ end)()
             p = refreshed
         end
         if N.harvestCooldown[p.name] and tick() < N.harvestCooldown[p.name] then return false end
-        local before = #scanPlanters()
+
         local target = p.pos
         if not target then
             local soil = p.model:FindFirstChild("Soil") or firstBasePart(p.model)
@@ -10448,146 +11037,82 @@ end)()
             end
         end
         N.status = "Collecting " .. tostring(p.name)
+        if Engine.consolePush then Engine.consolePush(N.status) end
 
-         
          
          
         if target then
             Nav.go(Vector3.new(target.X, target.Y + 3, target.Z), S.glide_speed, 3, "Collect travel")
-            local arrive = tick() + 4
-            while isOn() and tick() < arrive do
+            local settleUntil = tick() + 4
+            while isOn() and tick() < settleUntil do
                 local h = getHRP()
                 if h and (Vector3.new(h.Position.X, target.Y, h.Position.Z) - target).Magnitude <= 3 then break end
-                task.wait(0.1)
+                task.wait(0.08)
             end
-             
-             
-             
-             
             local h = getHRP()
             if h and (Vector3.new(h.Position.X, target.Y, h.Position.Z) - target).Magnitude > 3 then
-                Nav.walk(Vector3.new(target.X, target.Y + 1.5, target.Z), { arrive = 3, timeout = 8 })
+                Nav.walk(Vector3.new(target.X, target.Y + 1.5, target.Z), { arrive = 3, timeout = 6 })
             end
         end
 
-        if not nearestPlanterIsMine() then
-             
-             
-            local target2 = p.pos
-            if target2 then
-                Nav.walk(Vector3.new(target2.X, target2.Y + 1.5, target2.Z), { arrive = 1.5, timeout = 4 })
-            end
-            if not nearestPlanterIsMine() then
-                N.status = "Another player's planter is closer - skipped"
-                N.harvestCooldown[p.name] = tick() + 5
-                return false
-            end
-        end
-
-         
-         
         if (p.growth or 0) < N.FULL_GROWTH then
             N.status = string.format("Growing %s (%d%%)", tostring(p.name), math.floor((p.growth or 0) * 100))
-            N.harvestCooldown[p.name] = tick() + 10
+            N.harvestCooldown[p.name] = tick() + 8
             return false
         end
 
-        local deadline = tick() + 8
-        local collected = false
-        local attempts = 0
-
-        while isOn() and not collected and tick() < deadline and attempts < 4 do
+        local attempts, collected = 0, false
+        while isOn() and not collected and attempts < 3 do
             attempts = attempts + 1
-             
-             
-             
-             
-            local ids = Nav.planterActorIds(false)
-            if #ids > 0 then
-                 
-                 
-                 
-                 
-                for index = 1, #ids do
-                    local countBefore = #(scanPlanters(true))
-                    fireEvent("PlanterModelCollect", ids[index].id)
-                    task.wait(0.45)
-                    if #(scanPlanters(true)) < countBefore then
-                        table.remove(ids, index)
-                        break
-                    end
+            local rec = N.planterIdFor(p)
+            if rec then
+                N.status = "Collect " .. tostring(p.name) .. " (id " .. tostring(rec.id) .. ")"
+                fireEvent("PlanterModelCollect", rec.id)
+                N.usedIds[rec.id] = true
+                local waitUntil = tick() + 1.8
+                while isOn() and tick() < waitUntil do
+                    Nav.sweepTokens(55)
+                    if planterGone(p, 0) then break end
+                    task.wait(0.08)
                 end
-            else
+                collected = planterGone(p, 0)
+                 
+                 
+                if collected then N.usedIds[rec.id] = nil end
+            end
+
+            if not collected then
                  
                  
                  
                 N.pressActivate()
-                task.wait(0.2)
+                task.wait(0.35)
+                collected = planterGone(p, 0)
             end
             if Nav.questionBoxOpen() then
-                 
-                 
-                N.status = "Harvest prompt open - click Yes/No once"
-                break
-            end
-            collected = planterGone(p, before)
-        end
-
-         
-         
-         
-        if not collected and (tick() - (Nav._planterIdsAt or 0)) > 150 then
-            N.status = "Reading planter ids"
-            local ids = Nav.planterActorIds(true)
-            if #ids > 0 then
-                 
-                for index = 1, #ids do
-                    local countBefore = #(scanPlanters(true))
-                    fireEvent("PlanterModelCollect", ids[index].id)
-                    task.wait(0.5)
-                    if #(scanPlanters(true)) < countBefore then
-                        table.remove(ids, index)
-                        break
-                    end
-                end
-                collected = planterGone(p, before)
+                N.status = "Harvest prompt open - answering it"
+                answerHarvestPrompt()
+                task.wait(0.4)
             end
         end
 
         if not collected then
-            N.harvestCooldown[p.name] = tick() + 8
+            N.harvestCooldown[p.name] = tick() + 6
             N.status = "Collect failed: " .. tostring(p.name)
+            if Engine.consolePush then Engine.consolePush(N.status) end
             return false
         end
 
-         
-         
-        N.status = "Collected " .. tostring(p.name) .. " - collecting rewards"
-        local holdField = p.field and getField(p.field) or nil
-        local holdUntil = tick() + 5
-        while isOn() and tick() < holdUntil do
-            answerHarvestPrompt()
-            local h = getHRP()
-            if h and p.pos then
-                local d = (Vector3.new(h.Position.X, 0, h.Position.Z) - Vector3.new(p.pos.X, 0, p.pos.Z)).Magnitude
-                if d > 26 then break end
+        N.status = "Collected " .. tostring(p.name) .. " - collecting tokens"
+        if Engine.consolePush then Engine.consolePush(N.status) end
+        local field = p.field and getField(p.field) or nil
+        if not field and p.pos then
+            for _, fn in ipairs(zoneNames) do
+                local f = getField(fn)
+                if f and inField(p.pos, f, 12) then field = f; break end
             end
-            if holdField then touchCollectibles(holdField) end
-             
-             
-             
-            local tok = findNearestToken(140)
-            local tp = tok and getPartPos(tok)
-            if tp and h then
-                local dx, dz = tp.X - h.Position.X, tp.Z - h.Position.Z
-                if math.sqrt(dx * dx + dz * dz) > 3 then
-                    Nav.walk(Vector3.new(tp.X, h.Position.Y, tp.Z), { arrive = 2, timeout = 3 })
-                    touchCollectibles(holdField)
-                end
-            end
-            autoDigCursorFree()
-            task.wait(0.2)
         end
+        N.vacuum(7, field, target)
         return finishHarvest(p)
     end
 
@@ -10604,27 +11129,26 @@ end)()
 
          
          
-         
-         
-        if not N.collectedAll then
-            local existing = myPlanters()
-            if #existing > 0 then
-                N.status = "Collecting " .. tostring(#existing) .. " planter(s)"
-                 
-                 
-                 
-                 
-                 
-                local done = 0
-                for _, p in ipairs(existing) do
-                    if not isOn() or done >= 5 then break end
-                    done = done + 1
-                    harvestPlanter(p)
-                end
-            end
-            N.collectedAll = true
+        if not Nav._planterIds and not Nav._planterIdsBusy then
+            Nav.planterActorIds(false)
         end
 
+         
+         
+         
+         
+        if tick() >= (N.nextPass or 0) then
+            N.nextPass = tick() + 12
+            local ready = {}
+            for _, q in ipairs(myPlanters()) do
+                if shouldHarvest(q) and q.pos then ready[#ready + 1] = q end
+            end
+            if #ready > 0 then
+                 
+                 
+                harvestPlanter(ready[math.random(#ready)])
+            end
+        end
         local list = selectedNectars()
         if #list == 0 then N.status = "Select a nectar"; return nil end
 
@@ -10666,15 +11190,27 @@ end)()
         end
         refreshLabels()
 
-        for _, p in ipairs(active) do
-            if shouldHarvest(p) then
-                if harvestPlanter(p) then
-                    local n = p.field and nectarForField(p.field)
+         
+         
+        do
+            local me = getHRP()
+            local pick, pickD = nil, math.huge
+            for _, p in ipairs(active) do
+                if shouldHarvest(p) and p.pos and me then
+                    local d = (Vector3.new(p.pos.X, 0, p.pos.Z)
+                        - Vector3.new(me.Position.X, 0, me.Position.Z)).Magnitude
+                    if d < pickD then pickD, pick = d, p end
+                end
+            end
+            if pick then
+                if harvestPlanter(pick) then
+                    local n = pick.field and nectarForField(pick.field)
                     if n then N.harvested[n] = true end
                 end
-                if not isOn() then return nil end
             end
         end
+
+        if not isOn() then return nil end
 
         active = myPlanters()
         refreshLabels()
@@ -10706,6 +11242,7 @@ end)()
         if allDone and #active == 0 then
             if S.nectar_repeat then
                 N.harvested = {}
+                N.usedIds = {}
                 N.cycle = N.cycle + 1
                 N.status = "Nectar cycle " .. N.cycle
             else
@@ -10729,7 +11266,7 @@ end)()
                     local placed = placePlanterFor(n)
                     if placed then
                         local pf = getField(placed.field)
-                        if pf then collectPlanterTokens(pf, 7) end
+                        if pf then N.vacuum(7, pf, nil) end
                     end
                     if not isOn() then return nil end
                     active = myPlanters()
@@ -10928,7 +11465,7 @@ end)()
 
         local function fire()
             local before = sprinklerSnapshot()
-            local ok = pcall(function() cmd:FireServer({ Name = "Sprinkler Builder" }) end)
+            local ok = fireRemote(cmd, { Name = "Sprinkler Builder" })
             if not ok then return false end
             local dl = tick() + 1.8
             while tick() < dl do
@@ -11671,8 +12208,8 @@ end)()
                  
                  
                 task.wait(0.04)
-            elseif stuckFor > 4.5 then
-                status = "Offsets stalled"
+            elseif stuckFor > 3.2 then
+                status = "Offsets stalled - replanning"
                 break
             elseif stuckFor > 0.45 then
                 local step = math.floor((stuckFor - 0.45) / 0.5) + 1
@@ -11710,6 +12247,10 @@ end)()
                     end
                 end
             end
+             
+             
+             
+            Nav.sweepTokens(55)
             task.wait(0.03)
         end
 
@@ -11790,6 +12331,8 @@ end)()
         local lastPointAt = start
         local lastStepProbe = 0
         local backedOff = false
+        local hardPos = Vector3.new(hrp.Position.X, 0, hrp.Position.Z)
+        local hardAt = start
 
          
          
@@ -11799,6 +12342,11 @@ end)()
          
          
         local function stallAdvance()
+            local nowHrp = getHRP()
+            if nowHrp then
+                hardPos = Vector3.new(nowHrp.Position.X, 0, nowHrp.Position.Z)
+                hardAt = tick()
+            end
             if skips >= 3 and not backedOff then
                 local backPos = (index > 1) and getPoint(points[index - 1])
                 if backPos then
@@ -11881,6 +12429,8 @@ end)()
                     setLeg(nextPos)
                     jumps, steerStage, backedOff = 0, 0, false
                     best, bestAt = math.huge, tick()
+                    hardPos = Vector3.new(pos.X, 0, pos.Z)
+                    hardAt = routeNow
                 end
             else
                  
@@ -11895,7 +12445,22 @@ end)()
                 end
                 local stuckFor = tick() - bestAt
                 local airborne = humanoidAirborne()
-                if distance < best - 0.5 then
+                 
+                 
+                 
+                 
+                if (hereRoute - hardPos).Magnitude > 3 then
+                    hardPos, hardAt = hereRoute, routeNow
+                end
+                local hardStuck = (routeNow - hardAt) > 2.4
+                    and distance > arrive + 2
+                    and not airborne
+                if hardStuck then
+                    hardAt = routeNow
+                    hardPos = hereRoute
+                    status = "Path blocked - skipping a node"
+                    if not stallAdvance() then break end
+                elseif distance < best - 0.5 then
                     best, bestAt = distance, tick()
                     jumps, steerStage, skips = 0, 0, 0
                     reboundUntil = 0
@@ -11911,6 +12476,7 @@ end)()
                          
                          
                          
+                        status = "Path blocked - skipping a node"
                         if not stallAdvance() then break end
                     elseif stuckFor > 0.45 then
                         local step = math.floor((stuckFor - 0.45) / 0.5) + 1
@@ -11963,6 +12529,7 @@ end)()
                     end
                 end
             end
+            Nav.sweepTokens(55)
             task.wait(0.03)
         end
 
@@ -12788,15 +13355,47 @@ end
     end
 
     Engine.questsOnly = function()
+        if S.hybrid ~= true then return false end
         return S.quest_mode == "Quests only"
     end
 
      
      
      
+     
+     
+     
+     
     Engine.questOn = function()
+        if S.hybrid ~= true then return false end
         return S.quests_auto == true or S.auto_polar_quests == true
             or S.polar_only == true or S.quest_mode == "Quests only"
+    end
+
+     
+     
+    Engine.questPhase = "farm"
+    Engine.questPhaseAt = 0
+    Engine.phaseLength = 600
+    Engine.inQuestPhase = function()
+        if not Engine.questOn() then return false end
+        if S.quest_mode == "Quests only" then return true end
+        if S.quest_mode == "Quests only (no farm)" then return true end
+        return Engine.questPhase == "quest"
+    end
+    Engine.tickQuestPhase = function()
+        if not Engine.questOn() then
+            Engine.questPhase, Engine.questPhaseAt = "farm", tick()
+            return
+        end
+        if S.quest_mode == "Quests only" or S.quest_mode == "Quests only (no farm)" then
+            Engine.questPhase = "quest"
+            return
+        end
+        if tick() >= (Engine.questPhaseAt or 0) then
+            Engine.questPhase = (Engine.questPhase == "farm") and "quest" or "farm"
+            Engine.questPhaseAt = tick() + Engine.phaseLength
+        end
     end
 
     Nav.questByName = function(name)
@@ -12806,16 +13405,40 @@ end
         return nil
     end
 
+     
+     
+     
+    Engine.setQuestGiver = function(name, on)
+        local map = S.quest_givers
+        if type(map) ~= "table" then map = {}; S.quest_givers = map end
+        if on then map[name] = true else map[name] = nil end
+        Nav.questIndex = 0
+    end
+    Engine.questGiverList = function()
+        local out, seen = {}, {}
+        for _, giver in ipairs(Engine.questGivers) do
+            if S.quest_givers and S.quest_givers[giver.name] then
+                out[#out + 1] = giver.name
+                seen[giver.name] = true
+            end
+        end
+        return out
+    end
+
     Nav.questList = function()
         local out = {}
-         
-         
-        local pick = S.quest_pick
-        if pick and pick ~= "All enabled" then
-            local one = Nav.questByName(pick)
-            if one then out[1] = one end
-            return out
+        local anyPick = false
+        if type(S.quest_givers) == "table" then
+            for _, giver in ipairs(Engine.questGivers) do
+                if S.quest_givers[giver.name] then
+                    anyPick = true
+                    out[#out + 1] = giver
+                end
+            end
         end
+         
+         
+        if anyPick then return out end
         if S.polar_only and not S.quests_auto then
             local polar = Nav.questByName("Polar Bear")
             if polar then out[1] = polar end
@@ -13103,18 +13726,25 @@ end
                 if entry.title == pick then return entry end
             end
         end
-        local giverPick = S.quest_pick
-        if giverPick and giverPick ~= "All enabled" then
-            for _, entry in ipairs(list) do
-                if entry.giver == giverPick then return entry end
-            end
+         
+         
+        local allowed = nil
+        local givers = Nav.questList()
+        if #givers > 0 then
+            allowed = {}
+            for _, g in ipairs(givers) do allowed[g.name] = true end
         end
-        for _, entry in ipairs(list) do
+        local function workable(entry)
+            if allowed and entry.giver and not allowed[entry.giver] then return false end
             for _, task in ipairs(entry.tasks) do
                 if not task.done and Nav.questEnabled(task) and not Nav.questStalled(task) then
-                    return entry
+                    return true
                 end
             end
+            return false
+        end
+        for _, entry in ipairs(list) do
+            if workable(entry) then return entry end
         end
         return list[1]
     end
@@ -13353,6 +13983,9 @@ end
         Nav.passAt = now
 
         local quest = tostring(job.entry and job.entry.quest or "Quest")
+         
+         
+        currentField = nil
         if job.kind == "mobs" then
             Nav.questTaskLine = quest .. ": hunting " .. tostring(job.mob)
             if not Nav.mobHunt(job.mob, job.field, S.quest_hunt) then
@@ -13399,6 +14032,9 @@ end
     Nav.questFarm = function(name, seconds)
         local field = getField(name)
         if not field or not isOn() then return false end
+         
+         
+        currentField = field
         local hrp = getHRP()
         if not hrp then return false end
         local c = field.Position
@@ -13422,6 +14058,7 @@ end
             farmFieldTurnStep(field, nil)
         end
         Nav.questTaskLine = "Farming " .. tostring(name)
+        currentField = nil
         return true
     end
 
@@ -13438,7 +14075,7 @@ end
         if hrp and (Vector3.new(pos.X, 0, pos.Z) - Vector3.new(hrp.Position.X, 0, hrp.Position.Z)).Magnitude <= 14 then
             return true
         end
-        if S.travel_mode == "Tween" then
+        if Nav.travelNow() == "Tween" then
             return Nav.tweenTravel(pos, S.glide_speed, 9, label)
         end
         local ok = Nav.nodeTravel(pos, label, 9)
@@ -13988,7 +14625,7 @@ end
      
     Nav.bossTravel = function(pos, arrive, label)
         if not pos then return false end
-        if S.travel_mode == "Tween" then
+        if Nav.travelNow() == "Tween" then
             return Nav.tweenTravel(pos, S.glide_speed, arrive or 6, label or "Boss travel")
         end
         return Nav.go(pos, S.glide_speed, arrive or 6, label or "Boss travel")
@@ -14000,7 +14637,7 @@ end
      
     Nav.goField = function(name, point, speed, label)
         local legs = name and Nav.legRoutes and Nav.legRoutes[name]
-        if legs and S.travel_mode ~= "Tween" then
+        if legs and Nav.travelNow() ~= "Tween" then
             local done = Nav.walkLegs(legs, label or ("To " .. tostring(name)), 3.5, { viaHive = true })
             if not done and not isOn() then return false end
             if point then
@@ -14204,20 +14841,25 @@ end
              
              
              
+             
             local tunnelLegs = Nav.legRoutes["Tunnel Bear"]
             local climbLegs = {}
             for index = 1, 11 do climbLegs[index] = tunnelLegs[index] end
             Nav.walkLegs(climbLegs, "Tunnel Bear travel", 3.5, { viaHive = true })
             if not getHRP() then return end
             status = "Tunnel Bear: dropping in"
-            Nav.tweenTravel(Vector3.new(281.6, 6.3, -45.0),
-                math.max(tonumber(S.glide_speed) or 120, 120), 3, "Tunnel drop")
+            if Nav.travelNow() == "Tween" then
+                Nav.tweenTravel(Vector3.new(281.6, 6.3, -45.0),
+                    math.max(tonumber(S.glide_speed) or 120, 120), 3, "Tunnel drop")
+            else
+                Nav.walk(tunnelFloor, { arrive = 4, timeout = 25, label = "Tunnel drop" })
+            end
             if not getHRP() then return end
              
              
             status = "Tunnel Bear: activating"
             Nav.walk(activatePos, { arrive = 3.5, timeout = 30, label = "Tunnel Bear activate" })
-            pcall(function() Nav.firePromptNear(activatePos, 22) end)
+            Nav.usePromptAt(activatePos, 22)
             task.wait(0.4)
             local tWait = tick()
             while isOn() and tick() - tWait < 6 do
@@ -14330,15 +14972,15 @@ end
                     local p = getPartPos(tok)
                     if p and p.X >= 290 and p.X <= 1010 and math.abs(p.Z + 48) <= 22 then
                         local d = (p - hrp3.Position).Magnitude
-                        if d <= 24 then pcall(function() Nav.touchToken(tok) end) end
+                        if d <= 55 then pcall(function() Nav.touchToken(tok) end) end
                         if d < bestD then bestD = d; best = p end
                     end
                 end
             end
             if not best then break end
-            if bestD > 7 then
+            if bestD > 3 then
                 Nav.walk(Vector3.new(best.X, best.Y + 1, best.Z), {
-                    arrive = 6, timeout = 3, label = "Tunnel loot",
+                    arrive = 3, timeout = 3, label = "Tunnel loot",
                 })
             else
                 task.wait(0.08)
@@ -14354,18 +14996,18 @@ end
             pcall(function()
                 local events = game:GetService("ReplicatedStorage"):FindFirstChild("Events")
                 local toy = events and events:FindFirstChild("ToyEvent")
-                if toy then toy:FireServer("Tunnel Portal") end
+                if toy then fireRemote(toy, "Tunnel Portal") end
             end)
         else
              
              
-            local padPos, padPart = portalPos, nil
+            local padPos = portalPos
             pcall(function()
                 local toys = Workspace:FindFirstChild("Toys")
                 local model = toys and toys:FindFirstChild("Tunnel Portal")
                 local platform = model and (model:FindFirstChild("Platform") or model.PrimaryPart)
                 local p = platform and platform.Position
-                if p then padPos, padPart = p, platform end
+                if p then padPos = p end
             end)
             Nav.walk(Vector3.new(padPos.X, padPos.Y + 3, padPos.Z), {
                 arrive = 3, timeout = 40, label = "Tunnel exit pad",
@@ -14380,12 +15022,6 @@ end
                     - Vector3.new(padPos.X, padPos.Y, padPos.Z)).Magnitude <= 4
                 if near then
                     pcall(function() Nav.firePromptNear(padPos, 24) end)
-                    pcall(function()
-                        if padPart and type(firetouchinterest) == "function" then
-                            firetouchinterest(hrp4, padPart, 0)
-                            firetouchinterest(hrp4, padPart, 1)
-                        end
-                    end)
                     pcall(function() keypress(0x45) end)
                     task.wait(0.12)
                     pcall(function() keyrelease(0x45) end)
@@ -14554,8 +15190,7 @@ end
          
          
          
-        local prevTravel = S.travel_mode
-        S.travel_mode = "Tween"
+        Nav.forceTravel = "Tween"
 
          
          
@@ -14589,7 +15224,7 @@ end
 
         if not crab then
             status = "Coconut Crab: not spawned"
-            S.travel_mode = prevTravel
+            Nav.forceTravel = nil
             crabCooldown = tick() + 90
             return
         end
@@ -14706,7 +15341,7 @@ end
                     local p = getPartPos(tok)
                     if p and (p - fieldFloor).Magnitude <= 90 then
                         local d = (p - me2.Position).Magnitude
-                        if d <= 30 then pcall(function() Nav.touchToken(tok) end) end
+                        if d <= 55 then pcall(function() Nav.touchToken(tok) end) end
                         if d < bestD then bestD = d; best = p end
                     end
                 end
@@ -14719,11 +15354,11 @@ end
                  
                  
                 Nav.walk(Vector3.new(best.X, best.Y + 1, best.Z), {
-                    arrive = 5, timeout = 4, label = "Crab loot",
+                    arrive = 3, timeout = 4, label = "Crab loot",
                 })
             end
         end
-        S.travel_mode = prevTravel
+        Nav.forceTravel = nil
         crabCooldown = tick() + 300
     end
 
@@ -14732,7 +15367,14 @@ end
 
         if S.kill_beetle and isOn() then killKingBeetle() end
         if S.kill_bear and isOn() then killTunnelBear() end
-        if S.kill_crab and isOn() then killCoconutCrab() end
+        if S.kill_crab and isOn() then
+             
+             
+             
+            local okCrab, errCrab = pcall(killCoconutCrab)
+            Nav.forceTravel = nil
+            if not okCrab then error(errCrab, 0) end
+        end
 
         if S.kill_vicious and isOn() then
             local vb = Nav.findMonster("vicious")
@@ -14828,7 +15470,7 @@ end
                             local tx, tz = me.X + side.X * 8 + dir.X * 3, me.Z + side.Z * 8 + dir.Z * 3
                             targetPos = Vector3.new(tx, orbitY(tx, tz, mp.Y), tz)
                         end
-                        if S.travel_mode == "Tween" then
+                        if Nav.travelNow() == "Tween" then
                             Nav.tweenTravel(targetPos, S.glide_speed, 2, "Vicious orbit")
                         else
                             Nav.walk(targetPos, { arrive = 3, timeout = 3, label = "Vicious orbit" })
@@ -14922,8 +15564,8 @@ end
             local hrpM = getHRP()
             if hrpM then
                 if (hrpM.Position - (cp or summoner)).Magnitude > 60 then
-                    status = "Mondo Chick: to Mountain Top"
-                    Nav.bossTravel((cp or summoner) + Vector3.new(0, 8, 0), 12, "Mondo travel")
+                    status = "Going to kill Mondo Chick (Mountain Top)"
+                    Nav.bossTravel((cp or summoner) + Vector3.new(0, 8, 0), 12, "Going to kill Mondo Chick")
                 end
 
                  
@@ -14931,7 +15573,7 @@ end
                 if not cp then
                     local waitTop = tick() + 12
                     while isOn() and tick() < waitTop do
-                        status = "Mondo Chick: waiting at Mountain Top"
+                        status = "Waiting for Mondo Chick (Mountain Top)"
                         task.wait(0.4)
                         chick = Nav.findMonster("mondo")
                         cp = chick and getPartPos(chick)
@@ -14943,7 +15585,7 @@ end
                     status = "Mondo Chick: not spawned"
                     S.mondo_cd = tick() + 60
                 else
-                    status = "Combat: Mondo Chick"
+                    status = "Fighting Mondo Chick"
                      
                      
                      
@@ -15019,7 +15661,7 @@ end
                      
                      
                     if S.mondo_loot ~= false then
-                        status = "Mondo Chick: collecting tokens"
+                        status = "Looting Mondo Chick"
                         local lootEnd = tick() + 30
                         while isOn() and tick() < lootEnd do
                             local me3 = getHRP()
@@ -15032,7 +15674,7 @@ end
                                     local p3 = getPartPos(tok)
                                     if p3 and (p3 - summoner).Magnitude <= 160 then
                                         local d3 = (p3 - me3.Position).Magnitude
-                                        if d3 <= 26 then pcall(function() Nav.touchToken(tok) end) end
+                                        if d3 <= 55 then pcall(function() Nav.touchToken(tok) end) end
                                         if d3 < bestD then bestD = d3; best = p3 end
                                     end
                                 end
@@ -15047,7 +15689,7 @@ end
                                     if h2 and coll2 then
                                         for _, tok in ipairs(coll2:GetChildren()) do
                                             local tp = getPartPos(tok)
-                                            if tp and (tp - h2.Position).Magnitude <= 12 then
+                                            if tp and (tp - h2.Position).Magnitude <= 55 then
                                                 pcall(function() Nav.touchToken(tok) end)
                                             end
                                         end
@@ -15064,7 +15706,7 @@ end
                             if after and coll3 then
                                 for _, tok in ipairs(coll3:GetChildren()) do
                                     local tp = getPartPos(tok)
-                                    if tp and (tp - after.Position).Magnitude <= 14 then
+                                    if tp and (tp - after.Position).Magnitude <= 55 then
                                         pcall(function() Nav.touchToken(tok) end)
                                     end
                                 end
@@ -15130,7 +15772,7 @@ end
             return false
         end
 
-        restoreFacing()
+        restoreFacing(true)
         status = "Claiming " .. hive.Name
         Nav.go(anchor, S.glide_speed, 2, "Hive claim")
 
@@ -15141,10 +15783,11 @@ end
             end
             Nav.firePromptOn(hive)
             Nav.firePromptNear(anchor, 18)
-            pcall(function()
+            local click = Nav.cap("click")
+            if click then
                 local cd = hive:FindFirstChildWhichIsA("ClickDetector", true)
-                if cd then fireclickdetector(cd) end
-            end)
+                if cd then pcall(click, cd) end
+            end
             pcall(function()
                 keypress(0x45)
                 task.wait(0.06)
@@ -15192,14 +15835,10 @@ end
         if S.hybrid then
             if making and not force then return true end
             local ev = getRemote("PlayerHiveCommand")
-            local fired = false
-            if ev then
-                fired = pcall(function() ev:FireServer("ToggleHoneyMaking") end)
-            end
+            local fired = fireRemote(ev, "ToggleHoneyMaking")
             if not fired then
-                fired = pcall(function()
-                    RS.Events.PlayerHiveCommand:FireServer("ToggleHoneyMaking")
-                end)
+                local direct = try(function() return RS.Events.PlayerHiveCommand end)
+                fired = fireRemote(direct, "ToggleHoneyMaking")
             end
              
              
@@ -15228,7 +15867,7 @@ end
     end
 
     local function convertAtHive()
-        restoreFacing()
+        restoreFacing(true)
         if not myHive then HiveTool.claim() end
         local pad = myHive and HiveTool.pad(myHive)
         local pp = padPos(pad)
@@ -15242,7 +15881,7 @@ end
          
         do
             local here = getHRP()
-            if here and S.travel_mode ~= "Tween" then
+            if here and Nav.travelNow() ~= "Tween" then
                 local pine = Nav.keyFor(here.Position) == "Pine Tree Forest"
                     or Nav.inFieldName("Pine Tree Forest", here.Position, 30)
                 if pine and Nav.pineReturn then
@@ -15441,7 +16080,7 @@ end
     end
 
     local function doReset()
-        restoreFacing()
+        restoreFacing(true)
         status = "Resetting"
         pcall(function()
             keypress(0x1B); task.wait(0.1); keyrelease(0x1B); task.wait(0.3)
@@ -15503,6 +16142,20 @@ end
             pcall(function()
                 if not S.hybrid and S.dig_tool and S.farm_on and FeaturesActive
                     and not S.dig.uiOpen and not S.dig.converting and isAlive() then
+                    autoDigCursorFree()
+                end
+            end)
+            task.wait(0.05)
+        end
+    end)
+
+     
+     
+     
+    bg(function()
+        while true do
+            pcall(function()
+                if S.hybrid and S.dig_tool and not S.dig.converting and isAlive() then
                     autoDigCursorFree()
                 end
             end)
@@ -15594,11 +16247,18 @@ end
                  
                 if not S.farm_on or not currentField then
                     S.face.target, facingTarget = nil, nil
+                    S.face.mode = S.farm_on and "no field" or "off"
+                    restoreFacing(true)
                     return
                 end
+                 
+                 
+                 
                 local hrpNow = getHRP()
-                if not hrpNow or not inField(hrpNow.Position, currentField, 30) then
+                if not hrpNow or not inField(hrpNow.Position, currentField, 0) then
                     S.face.target, facingTarget = nil, nil
+                    S.face.mode = "off field"
+                    restoreFacing(true)
                     return
                 end
 
@@ -15675,18 +16335,18 @@ end
                 initialRoutineDone = false
                 farmCycleStart = 0
                 if Nav.stopSpeedWrite then Nav.stopSpeedWrite() end
-                restoreFacing()
+                restoreFacing(true)
                 task.wait(0.3)
             elseif not FeaturesActive then
                 collecting = false
                 if Nav.stopSpeedWrite then Nav.stopSpeedWrite() end
-                restoreFacing()
+                restoreFacing(true)
                 status = "Paused (menu open)"
                 task.wait(0.2)
             elseif not isAlive() then
                 collecting = false
                 if Nav.stopSpeedWrite then Nav.stopSpeedWrite() end
-                restoreFacing()
+                restoreFacing(true)
                 status = "Waiting for character"
                 task.wait(0.3)
             else
@@ -15725,7 +16385,7 @@ end
                  
                  
                  
-                if (S.polar_only or Engine.questsOnly()) and isOn() then
+                if Engine.questOn() and (S.polar_only or Engine.questsOnly()) and isOn() then
                     local tag = S.polar_only and "Polar" or "Quests"
                     local pollen, cap = getPollenAndCap()
                     local isFull = forceReturn or (pollen and cap and cap > 0 and pollen >= cap * (S.full_pct / 100) and tick() >= (S.dig.convCooldown or 0))
@@ -15741,8 +16401,10 @@ end
                             doBossCombat()
                         end
 
+                         
+                         
+                         
                         if S.nectar_farm and isOn() then
-                            status = tag .. ": nectars"
                             nectarStep()
                         end
 
@@ -15784,7 +16446,7 @@ end
                             end
                         end
                     end
-                elseif S.auto_polar_quests and isOn() then
+                elseif S.auto_polar_quests and Engine.questOn() and isOn() then
                     local pollen, cap = getPollenAndCap()
                     local isFull = forceReturn or (pollen and cap and cap > 0 and pollen >= cap * (S.full_pct / 100) and tick() >= (S.dig.convCooldown or 0))
                     if isFull then
@@ -15795,6 +16457,10 @@ end
                         Nav.questStep()
                     end
                 else
+                     
+                     
+                     
+                    pcall(Engine.tickQuestPhase)
                     if farmCycleStart > 0 and (tick() - farmCycleStart) >= 600 then
                         local hasCombat = S.kill_beetle or S.kill_bear or S.kill_vicious or S.kill_mondo or S.kill_crab
                         if hasCombat and isOn() then
@@ -15813,7 +16479,7 @@ end
                     if combatWanted and isOn() and (S.combat_now or tick() >= nextCombatCheck) then
                         S.combat_now = false
                         nextCombatCheck = tick() + 20
-                        status = "Combat check"
+                        status = "Checking bosses"
                         doBossCombat()
                         needSprinkler = true
                     end
@@ -15828,33 +16494,25 @@ end
                      
                      
                      
-                    if Engine.questOn() and isOn() then
+                    if Engine.questOn() and isOn() and Engine.inQuestPhase() then
                         local job = Nav.questJob()
                         if job then
                             if job.kind == "pollen" then
                                  
                                  
-                                if job.field and S.farm_on and S.quest_follow ~= false and S.field ~= job.field then
-                                     
-                                     
-                                    if not Nav.questFieldBack then Nav.questFieldBack = S.field end
-                                    Nav.questSetField = job.field
-                                    Engine.onFieldChange(job.field)
-                                    if _G.__lolcatFieldSync then pcall(_G.__lolcatFieldSync, job.field) end
+                                 
+                                 
+                                 
+                                if job.field and S.quest_follow ~= false then
+                                    Nav.questFarm(job.field, 10)
+                                else
+                                    Nav.questTaskLine = tostring(job.entry and job.entry.quest or "Quest")
+                                        .. ": field farming off"
                                 end
                             elseif job.kind ~= "turnin" and job.kind ~= "manual" then
                                 Nav.questWork(job)
                             end
                         else
-                             
-                             
-                             
-                            local back = Nav.questFieldBack
-                            if back and S.field == (Nav.questSetField or "") then
-                                Engine.onFieldChange(back)
-                                if _G.__lolcatFieldSync then pcall(_G.__lolcatFieldSync, back) end
-                            end
-                            Nav.questFieldBack, Nav.questSetField = nil, nil
                             Nav.questStep()
                         end
                     end
@@ -15864,10 +16522,29 @@ end
                         nectarStep()
                     end
 
-                    local field = S.farm_on and getField(S.field) or nil
+                     
+                    local questHalf = Engine.inQuestPhase()
+                    local field = (S.farm_on and not questHalf) and getField(S.field) or nil
                     currentField = field
 
-                    if not S.farm_on then
+                    if questHalf then
+                        collecting = false
+                         
+                         
+                         
+                        local qpollen, qcap = getPollenAndCap()
+                        local qfull = forceReturn or (qpollen and qcap and qcap > 0
+                            and qpollen >= qcap * (S.full_pct / 100)
+                            and tick() >= (S.dig.convCooldown or 0))
+                        if qfull then
+                            forceReturn = false
+                            if S.reset_mode then doReset() else convertAtHive() end
+                        else
+                            local qline = Nav.questTaskLine
+                            status = (type(qline) == "string" and qline ~= "") and qline or "10 min: quests"
+                        end
+                        task.wait(0.05)
+                    elseif not S.farm_on then
                          
                          
                          
@@ -15898,11 +16575,11 @@ end
                                  
                                  
                                  
-                                local travelPoint = Vector3.new(c.X, groundY(field) + ((S.travel_mode == "Tween") and 3 or 5), c.Z)
+                                local travelPoint = Vector3.new(c.X, groundY(field) + ((Nav.travelNow() == "Tween") and 3 or 5), c.Z)
 
                                 if not inField(hrp.Position, field, 28) then
-                                    status = "Returning to field"
-                                    Nav.goField(S.field, travelPoint, S.glide_speed, "Return to field")
+                                    status = "Returning to " .. tostring(S.field)
+                                    Nav.goField(S.field, travelPoint, S.glide_speed, "Returning to " .. tostring(S.field))
                                     local afterWalk = getHRP()
                                     if not afterWalk or not inField(afterWalk.Position, field, 28) then
                                         status = "Travel failed: " .. tostring(S.field)
@@ -15956,8 +16633,8 @@ end
                                 end
 
                                 if not inField(hrp.Position, field, 10) then
-                                    status = "Going to field"
-                                    Nav.goField(S.field, travelPoint, S.glide_speed, "Go to field")
+                                    status = "Going to " .. tostring(S.field)
+                                    Nav.goField(S.field, travelPoint, S.glide_speed, "Going to " .. tostring(S.field))
                                     local nearWalk = getHRP()
                                     if not nearWalk or not inField(nearWalk.Position, field, 10) then
                                         status = "Travel failed: " .. tostring(S.field)
@@ -16144,7 +16821,6 @@ end
     Engine.nectarBest   = nectarBestLabel
 
     Engine.setNectarFarm = function(v)
-        if v then N.collectedAll = false end
         if v and not S.hybrid then
             S.nectar_farm = false
             N.status = "Nectar needs Hybrid input"
@@ -16202,6 +16878,34 @@ end
         return status
     end
 
+    Engine.where = function()
+        local hrp = getHRP()
+        if not hrp then return "no character" end
+        local p = hrp.Position
+        return string.format("%.0f, %.0f", p.X, p.Z)
+    end
+
+     
+     
+     
+    Engine.activity = function()
+        local bits = { tostring(Engine.status()) }
+        local moving = tostring(lastMoveMode or "Idle")
+        if moving ~= "" and moving ~= "Idle" and (tick() - (lastMoveAt or 0)) < 1.5
+            and not string.find(bits[1], moving, 1, true) then
+            bits[#bits + 1] = "travel " .. moving
+        end
+        if S.field and S.field ~= "" and not string.find(bits[1], tostring(S.field), 1, true) then
+            bits[#bits + 1] = "field " .. tostring(S.field)
+        end
+        if S.face and S.face.mode and S.face.mode ~= "off" then
+            bits[#bits + 1] = "facing " .. tostring(S.face.mode)
+        end
+        local questLine = Engine.nav and Engine.nav.questTaskLine or ""
+        if questLine ~= "" then bits[#bits + 1] = questLine end
+        return table.concat(bits, " | ")
+    end
+
     Engine.hiveName = function() return myHive and myHive.Name or "None" end
 
      
@@ -16221,7 +16925,7 @@ end
         local line = string.format("%02d:%02d ", math.floor(secs / 60) % 60, secs % 60) .. tostring(text)
         if lines[1] == line then return end
         table.insert(lines, 1, line)
-        while #lines > 30 do table.remove(lines) end
+        while #lines > 200 do table.remove(lines) end
     end
 
     Engine.consoleTick = function()
@@ -16229,16 +16933,10 @@ end
         if now < (Engine.consoleAt or 0) then return end
         Engine.consoleAt = now + 0.4
 
-        local bits = { tostring(status or "-") }
-        local moving = tostring(lastMoveMode or "Idle")
-        if moving ~= "" and moving ~= "Idle" then bits[#bits + 1] = moving end
-        if S.field and S.field ~= "" then bits[#bits + 1] = S.field end
-        local questLine = Engine.nav and Engine.nav.questTaskLine or ""
-        if questLine ~= "" then bits[#bits + 1] = questLine end
-
          
          
-        local line = table.concat(bits, " | ")
+         
+        local line = Engine.activity()
         if line ~= (Engine.consoleSig or "") then
             Engine.consoleSig = line
             Engine.consolePush(line)
@@ -16332,6 +17030,15 @@ end
 
     Engine.setQuests = function(v)
         S.quests_auto = v and true or false
+         
+         
+        if S.quests_auto then
+            Engine.questPhase = "quest"
+            Engine.questPhaseAt = tick() + Engine.phaseLength
+        else
+            Engine.questPhase = "farm"
+            Engine.questPhaseAt = tick()
+        end
     end
 
     Engine.execState = function()
@@ -16346,7 +17053,7 @@ end
         else
             collecting = false
             S.dig.converting = false
-            restoreFacing()
+            restoreFacing(true)
         end
     end
 
@@ -16390,7 +17097,7 @@ end
             return true
         end
 
-        restoreFacing()
+        restoreFacing(true)
         status = "Claiming a hive slot"
         for slot = 1, 6 do
             pcall(function() fireEvent("ClaimHive", slot) end)
@@ -16508,7 +17215,7 @@ end
         collecting = false
         S.dig.converting = false
         if Nav.stopSpeedWrite then Nav.stopSpeedWrite() end
-        restoreFacing()
+        restoreFacing(true)
     end
 
      
@@ -16824,6 +17531,8 @@ local homeTab = win:Tab("Home", "home")
 local sess = homeTab:Section("Session", "Left", "counted from the moment you executed the script")
 sess:Label(function() return "Uptime: " .. Honey.uptimeText() end)
 sess:Label(function() return "State: " .. tostring(Engine.status()) end)
+sess:Label(function() return "Action: " .. tostring(Engine.activity()) end)
+sess:Label(function() return "Where: " .. tostring(Engine.where()) end)
 sess:Label(function() return "Honey when started: " .. Honey.baseText() end)
 sess:Button("Reset session counters", function() Honey.reset() end)
 
@@ -16869,7 +17578,7 @@ hiveRet:Slider("Convert at %", 90, 1, 50, 100, "%", function(v) Engine.S.full_pc
 hiveRet:Toggle("Reset instead of convert", false, function(v) Engine.S.reset_mode = v end)
 hiveRet:Toggle("Wait for balloons to convert", true, function(v) Engine.S.balloon_convert = v end, "hold the pad while your hive balloon drains (up to 15 s), then the usual 5 s and back to the field")
 hiveRet:Divider("Live")
-hiveRet:Label(function() return "Status: " .. tostring(Engine.status()) end)
+hiveRet:Label(function() return "Activity: " .. tostring(Engine.activity()) end)
 hiveRet:Label(function()
     return "Input: " .. (Engine.S.hybrid and "Hybrid (remotes)" or "Normal (mouse)")
 end)
@@ -17108,62 +17817,35 @@ function Engine.questLog()
     return {}
 end
 
+ 
+ 
+ 
+if HYBRID_TABS then
 local qtab = win:Tab("Quests", "clock")
 local qleft = qtab:Section("Quest automation", "Left")
 qleft:Toggle("Auto quests", Engine.S.quests_auto == true, function(v) Engine.setQuests(v) end, "turn in the finished quest and take the next one, one giver per pass")
 qleft:Dropdown("Quest mode", Engine.S.quest_mode or "Farm + quests", { "Farm + quests", "Quests only" }, false, function(v)
     Engine.S.quest_mode = type(v) == "table" and v[1] or v
-end, "Farm + quests: farm between quest passes. Quests only: no farming, just the quest cycle")
-qleft:Dropdown("Giver", Engine.S.quest_pick or "All enabled", Engine.questNames(), false, function(v)
-    Engine.S.quest_pick = type(v) == "table" and v[1] or v
-end, "All enabled uses the two groups below; a name runs that one giver alone")
+    Engine.questPhase, Engine.questPhaseAt = "farm", tick()
+end, "Farm + quests: 10 minutes farming, then 10 minutes of quests, on a loop. Quests only: no field farming at all")
 
+ 
+ 
+ 
 do  
- 
- 
- 
-local function questOptionNames()
-    local names = { "Auto" }
-    local list = Engine.questLog()
-    do
-        for _, entry in ipairs(list) do
-            local title = entry.title
-            if title and #title > 0 then
-                local seen = false
-                for _, name in ipairs(names) do
-                    if name == title then seen = true break end
-                end
-                if not seen then names[#names + 1] = title end
-            end
-        end
+local giverNames = { "All enabled" }
+for _, name in ipairs(Engine.questNames()) do giverNames[#giverNames + 1] = name end
+local giverPicked = Engine.questGiverList()
+if #giverPicked == 0 then giverPicked = { "All enabled" } end
+qleft:Dropdown("Givers", giverPicked, giverNames, true, function(v)
+    local list = type(v) == "table" and v or { v }
+    local map, all = {}, false
+    for _, name in ipairs(list) do
+        if name == "All enabled" then all = true else map[name] = true end
     end
-    return names
-end
-
-local questPickRow = qleft:Dropdown("Quest", Engine.S.quest_target or "Auto", questOptionNames(), false, function(v)
-    Engine.S.quest_target = type(v) == "table" and v[1] or v
-end, "Auto works whatever is active; a title works that quest alone")
- 
- 
-task.spawn(function()
-    while _G.__lolcatBSS == INSTANCE do
-        task.wait(2)
-        pcall(function()
-            local names = questOptionNames()
-            questPickRow.Options = names
-            local picked = Engine.S.quest_target or "Auto"
-            local found = false
-            for _, name in ipairs(names) do
-                if name == picked then found = true break end
-            end
-            if not found then
-                picked = "Auto"
-                Engine.S.quest_target = "Auto"
-            end
-            if questPickRow.Selected ~= picked then questPickRow.Selected = picked end
-        end)
-    end
-end)
+    if all and next(map) == nil then map = {} end
+    Engine.S.quest_givers = map
+end, "Tick every giver to run - more than one at a time works. All enabled uses the group toggles below")
 end
 
 qleft:Toggle("Farm the quest's field", Engine.S.quest_follow ~= false, function(v) Engine.S.quest_follow = v and true or false end, "a pollen task farms the field it names, beside Auto farm")
@@ -17231,29 +17913,124 @@ for index = 1, 3 do
 end
 end
 
+qright:Label(function()
+    if Engine.S.quest_mode == "Quests only" then return "Cycle: quests only" end
+    local phase = Engine.inQuestPhase() and "quests" or "farming"
+    local left = math.max(0, math.floor((Engine.questPhaseAt or 0) - tick()))
+    return "Cycle: " .. phase .. " - " .. math.floor(left / 60) .. "m " .. (left % 60) .. "s left"
+end)
 qright:Label(function() return "Last: " .. tostring(Engine.questLine()) end)
 qright:Label(function() return tostring(Engine.questMode()) end)
 qright:Button("Turn in + accept now", function() Engine.questNow() end)
 qright:Info("Bypass on: the game's own quest remotes are fired from anywhere. Bypass off: the character travels to the giver first, with the Travel method selected, then fires them at the bear.")
 
+end  
+
  
  
-do  
-local consoleSec = win:SettingsSection("Console", "Left")
-consoleSec:Label(function() return "Now: " .. tostring(Engine.status()) end)
-consoleSec:Label(function()
-    local where = "-"
-    pcall(function()
-        local hrp = game:GetService("Players").LocalPlayer.Character
-        local root = hrp and hrp:FindFirstChild("HumanoidRootPart")
-        if root then where = string.format("%.0f, %.0f", root.Position.X, root.Position.Z) end
+do
+    local consoleSec = win:SettingsSection("Console", "Left")
+    consoleSec:Label(function() return "Now: " .. tostring(Engine.activity()) end)
+    consoleSec:Label(function()
+        return "Where: " .. tostring(Engine.where()) .. "  |  travel " .. tostring(Engine.movement()) .. "  |  field " .. tostring(Engine.S.field or "-")
     end)
-    return "Travel: " .. tostring(Engine.movement()) .. " / " .. tostring(Engine.S.field or "-") .. " @ " .. where
-end)
-for index = 1, 7 do
-    consoleSec:Label(function() return Engine.consoleLine(index) end)
+    consoleSec:Button("Open console window", function()
+        Engine.consoleWanted = true
+        if Engine.consoleWin then Engine.consoleWin:Open() end
+    end)
+    consoleSec:Toggle("Always on", Engine.consoleAlwaysOn == true, function(on)
+        Engine.consoleAlwaysOn = on == true
+        if on then
+            Engine.consoleWanted = true
+            if Engine.consoleWin then Engine.consoleWin:Open() end
+        end
+    end)
+    consoleSec:Info("The console is a separate resizable window. Pin stops it moving, Always on keeps it up when the menu is closed.")
 end
-consoleSec:Info("Where the bot is going and what it is doing, newest first. Visible only while this menu is open.")
+
+do  
+     
+    local KittyGui = _G.KittyGui
+    if KittyGui then
+        Engine.consoleWin = KittyGui:CreateWindow({
+            title = "lolcat console",
+            subtitle = "live log",
+            size = Vector2.new(640, 560),
+            startOpen = false,
+            icon = "script",
+        })
+        Engine.consoleWin:SetResizable(true)
+        Engine.consoleWin.NoIcon = true
+        Engine.consoleWin.SingleColumn = true
+        local ctab = Engine.consoleWin:CreateTab({ Name = "Log", Icon = "script" })
+        local cgroup = ctab:AddGroupbox({ Name = "Activity", Side = "Left" })
+        cgroup:AddTextLabel({ Title = "LIVE", Dim = true })
+        cgroup:AddTextLabel({ Title = "", Live = function() return Engine.activity() end })
+        cgroup:AddTextLabel({ Title = "", Live = function()
+            return "At " .. Engine.where() .. "  |  " .. Engine.movement()
+        end })
+        cgroup:AddDivider({ Title = "History" })
+        for index = 1, 14 do
+            local row = cgroup:AddTextLabel({
+                Title = "",
+                Live = function() return Engine.consoleLine(index) end,
+            })
+            if type(_G.LolcatLive) == "function" then
+                _G.LolcatLive(row, function() return Engine.consoleLine(index) end)
+            end
+        end
+        Engine.consoleWin:SetFooter({
+            {
+                Label = "Clear",
+                OnClick = function()
+                    if Engine.console then table.clear(Engine.console.lines) end
+                    Engine.consoleSig = ""
+                end,
+            },
+            {
+                Label = "Pin",
+                State = function() return Engine.consoleWin and Engine.consoleWin.Pinned end,
+                OnClick = function()
+                    if Engine.consoleWin then
+                        Engine.consoleWin:SetPinned(not Engine.consoleWin.Pinned)
+                    end
+                end,
+            },
+            {
+                Label = "Always on",
+                State = function() return Engine.consoleAlwaysOn == true end,
+                OnClick = function()
+                    Engine.consoleAlwaysOn = not Engine.consoleAlwaysOn
+                    if Engine.consoleAlwaysOn then
+                        Engine.consoleWanted = true
+                        if Engine.consoleWin then Engine.consoleWin:Open() end
+                    elseif Engine.consoleWin and not win:IsOpen() then
+                        Engine.consoleWin.Visible = false
+                    end
+                end,
+            },
+        })
+        task.spawn(function()
+            local lastOpen = nil
+            while _G.__lolcatBSS == INSTANCE do
+                local cw = Engine.consoleWin
+                local open = false
+                pcall(function() open = win:IsOpen() end)
+                if lastOpen ~= open then
+                    lastOpen = open
+                    if cw then
+                        if open and Engine.consoleWanted then
+                            cw.Visible = true
+                            cw.Minimized = false
+                        elseif not open and not Engine.consoleAlwaysOn then
+                            cw.Visible = false
+                        end
+                    end
+                end
+                task.wait(0.2)
+            end
+        end)
+    end
 end
 
 local myCfg = win:SettingsSection("Session", "Right")
