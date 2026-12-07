@@ -11727,7 +11727,7 @@ end)()
      
      
     local OFF_WALK_DIR   = 0x14C
-    local OFF_WALKSPEED  = 0x1C4
+    local OFF_WALKSPEED  = 0x1C8
      
      
      
@@ -11738,7 +11738,7 @@ end)()
      
      
      
-    local OFF_JUMP       = 0x1D0
+    local OFF_JUMP       = 0x1D4
 
     local MemWalk = { on = false, dirX = 0, dirZ = 0, target = nil, conns = {}, wdAt = 0 }
 
